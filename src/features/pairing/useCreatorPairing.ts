@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from "react";
 import { SIGNALING_URL } from "@/core/config/index";
 import { SignalingClient } from "@/core/signaling/client";
+import { RiftPeer } from "@/core/webrtc/peer";
 
 export type CreatorState =
   | { status: "idle" }
@@ -19,19 +20,34 @@ export type CreatorState =
       expiresAt: number;
     }
   | { status: "paired"; iceServers: RTCIceServer[] }
-  | { status: "ended"; reason: string };
+  | { status: "ended"; reason: string }
+  | { status: "connected" };
 
 export function useCreatorPairing() {
   const [state, setState] = useState<CreatorState>({ status: "idle" });
   const clientRef = useRef<SignalingClient | null>(null);
+  const peerRef = useRef<RiftPeer | null>(null);
+  const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  function clearConnectTimeout() {
+    if (timeoutRef.current) {
+      clearTimeout(timeoutRef.current);
+      timeoutRef.current = null;
+    }
+  }
   useEffect(() => {
     return () => {
       clientRef.current?.close();
+      clearConnectTimeout();
+      peerRef.current?.close();
     };
   }, []);
 
   async function start() {
+    peerRef.current?.close();
+    peerRef.current = null;
+    clearConnectTimeout();
+
     clientRef.current?.close();
     setState({ status: "connecting" });
 
@@ -39,6 +55,7 @@ export function useCreatorPairing() {
     clientRef.current = client;
 
     client.onMessage((msg) => {
+      if (clientRef.current !== client) return;
       switch (msg.type) {
         case "SESSION_CREATED":
           setState({
@@ -60,17 +77,66 @@ export function useCreatorPairing() {
           break;
 
         case "PEER_JOINED":
+          if (peerRef.current) return;
           setState({
             status: "paired",
             iceServers: msg.payload.iceServers,
           });
+
+          const peer = new RiftPeer("creator", msg.payload.iceServers, client);
+          peerRef.current = peer;
+
+          timeoutRef.current = setTimeout(() => {
+            if (peerRef.current! !== peer) return;
+            peer.close();
+            client.close();
+            setState({ status: "ended", reason: "Couldn't connect directly" });
+          }, 20_000);
+
+          peer.onOpen(() => {
+            if (peerRef.current !== peer) return;
+            clearConnectTimeout();
+            setState({ status: "connected" });
+          });
+
+          peer.onStateChange((connState) => {
+            if (peerRef.current !== peer) return;
+            if (connState == "failed") {
+              clearConnectTimeout();
+              peer.close();
+              client.close();
+              setState({
+                status: "ended",
+                reason: "Couldn't connect directly",
+              });
+            }
+          });
+
+          peer.onClose(() => {
+            if (peerRef.current !== peer) return;
+
+            clearConnectTimeout();
+            setState((prev) =>
+              prev.status === "ended"
+                ? prev
+                : { status: "ended", reason: "Connection closed" },
+            );
+          });
+
+          void peer.start();
           break;
 
         case "PEER_LEFT":
-          setState({
-            status: "ended",
-            reason: "Other device left",
-          });
+          if (
+            msg.payload.reason === "disconnected" &&
+            peerRef.current?.isOpen()
+          ) {
+            break;
+          }
+          clearConnectTimeout();
+          peerRef.current?.close();
+          client.close();
+          setState({ status: "ended", reason: "Other device left" });
           break;
 
         case "SESSION_EXPIRED":
@@ -93,8 +159,9 @@ export function useCreatorPairing() {
       if (clientRef.current !== client) {
         return;
       }
+
       setState((prev) =>
-        prev.status === "paired" || prev.status === "ended"
+        prev.status === "connected" || prev.status === "ended"
           ? prev
           : { status: "ended", reason: "Connection closed" },
       );
@@ -131,6 +198,8 @@ export function useCreatorPairing() {
     try {
       clientRef.current?.send("LEAVE_SESSION", {});
     } catch (error) {}
+    clearConnectTimeout();
+    peerRef.current?.close();
     clientRef.current?.close();
     setState({ status: "ended", reason: "Session cancelled" });
   }

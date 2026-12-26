@@ -57,7 +57,15 @@ export default function JoinPanel() {
     case "paired":
       return (
         <div>
-          <p>Paired (WebRTC next)</p>
+          <p>Connecting securely...</p>
+          <button onClick={() => leave()}>Cancel</button>
+        </div>
+      );
+
+    case "connected":
+      return (
+        <div>
+          <p>Connected</p>
           <button onClick={() => leave()}>Cancel</button>
         </div>
       );

@@ -51,8 +51,15 @@ export default function CreatorPanel() {
     case "paired":
       return (
         <div>
-          <p>Paired! (WebRTC next)</p>
-          <button onClick={cancel}>Leave</button>
+          <p>Connecting securely...</p>
+          <button onClick={cancel}>Cancel</button>
+        </div>
+      );
+    case "connected":
+      return (
+        <div>
+          <p>Connected</p>
+          <button onClick={cancel}>Cancel</button>
         </div>
       );
 

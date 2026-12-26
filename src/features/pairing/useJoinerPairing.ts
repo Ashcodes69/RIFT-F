@@ -2,6 +2,7 @@ import { useState, useEffect, useRef } from "react";
 import { SIGNALING_URL } from "@/core/config";
 import { SignalingClient } from "@/core/signaling/client";
 import { ErrorCode } from "@/core/types/protocol";
+import { RiftPeer } from "@/core/webrtc/peer";
 
 export type JoinerState =
   | { status: "loading" }
@@ -10,6 +11,7 @@ export type JoinerState =
   | { status: "connecting" }
   | { status: "pending"; code: string }
   | { status: "paired"; iceServers: RTCIceServer[] }
+  | { status: "connected" }
   | { status: "ended"; reason: string };
 
 function friendlyError(code: ErrorCode): string {
@@ -32,6 +34,15 @@ export function useJoinerPairing() {
 
   const clientRef = useRef<SignalingClient | null>(null);
   const hasReadHashRef = useRef(false);
+  const peerRef = useRef<RiftPeer | null>(null);
+  const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  function clearConnectTimeout() {
+    if (timeoutRef.current) {
+      clearTimeout(timeoutRef.current);
+      timeoutRef.current = null;
+    }
+  }
 
   useEffect(() => {
     if (hasReadHashRef.current === true) return;
@@ -56,6 +67,8 @@ export function useJoinerPairing() {
   useEffect(() => {
     return () => {
       clientRef.current?.close();
+      clearConnectTimeout();
+      peerRef.current?.close();
     };
   }, []);
 
@@ -65,6 +78,10 @@ export function useJoinerPairing() {
     const { sessionId, joinToken } = state;
 
     clientRef.current?.close();
+    clearConnectTimeout();
+    peerRef.current?.close();
+    peerRef.current = null;
+
     setState({ status: "connecting" });
 
     const client = new SignalingClient(SIGNALING_URL);
@@ -78,15 +95,66 @@ export function useJoinerPairing() {
           setState({ status: "pending", code: msg.payload.code });
           break;
         case "PEER_JOINED":
+          if (peerRef.current) return;
           setState({ status: "paired", iceServers: msg.payload.iceServers });
+          const peer = new RiftPeer("joiner", msg.payload.iceServers, client);
+          peerRef.current = peer;
+
+          peer.onMessage((data) => {
+            console.log("Joiner received over WebRTC:", data);
+          });
+
+          timeoutRef.current = setTimeout(() => {
+            if (peerRef.current !== peer) return;
+            peer.close();
+            client.close();
+            setState({ status: "ended", reason: "Couldn't connect directly" });
+          }, 20_000);
+
+          peer.onOpen(() => {
+            if (peerRef.current !== peer) return;
+            clearConnectTimeout();
+            setState({ status: "connected" });
+          });
+
+          peer.onStateChange((connState) => {
+            if (peerRef.current !== peer) return;
+            if (connState === "failed") {
+              clearConnectTimeout();
+              peer.close();
+              client.close();
+              setState({
+                status: "ended",
+                reason: "Couldn't connect directly",
+              });
+            }
+          });
+
+          peer.onClose(() => {
+            if (peerRef.current !== peer) return;
+            clearConnectTimeout();
+            setState((prev) =>
+              prev.status === "ended"
+                ? prev
+                : { status: "ended", reason: "Connection closed" },
+            );
+          });
           break;
         case "JOIN_REJECTED":
           setState({ status: "ended", reason: "The other device said no." });
           client.close();
           break;
         case "PEER_LEFT":
-          setState({ status: "ended", reason: "Other device left" });
+          if (
+            msg.payload.reason === "disconnected" &&
+            peerRef.current?.isOpen()
+          ) {
+            break;
+          }
+          clearConnectTimeout();
+          peerRef.current?.close();
           client.close();
+          setState({ status: "ended", reason: "Other device left" });
           break;
         case "SESSION_EXPIRED":
           setState({ status: "ended", reason: "Session expired" });
@@ -106,7 +174,7 @@ export function useJoinerPairing() {
       if (clientRef.current !== client) return;
 
       setState((prev) =>
-        prev.status === "paired" || prev.status === "ended"
+        prev.status === "connected" || prev.status === "ended"
           ? prev
           : { status: "ended", reason: "Connection closed" },
       );
@@ -124,7 +192,8 @@ export function useJoinerPairing() {
     try {
       clientRef.current?.send("LEAVE_SESSION", {});
     } catch {}
-
+    clearConnectTimeout();
+    peerRef.current?.close();
     clientRef.current?.close();
     setState({ status: "ended", reason: "You left the session" });
   }

@@ -31,7 +31,7 @@ export class SignalingClient {
       };
 
       ws.onclose = (event) => {
-        if ((this.ws = ws)) {
+        if (this.ws == ws) {
           this.ws = null;
         }
 
@@ -56,10 +56,6 @@ export class SignalingClient {
     let data: unknown;
     try {
       data = JSON.parse(raw);
-
-      for (const handler of this.messageHandlers) {
-        handler(data as ServerMessage);
-      }
     } catch {
       return;
     }
@@ -74,7 +70,7 @@ export class SignalingClient {
       return;
     }
 
-    for (const handler of this.messageHandlers) {
+    for (const handler of [...this.messageHandlers]) {
       try {
         handler(data as ServerMessage);
       } catch (err) {
