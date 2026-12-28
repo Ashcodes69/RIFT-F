@@ -2,6 +2,7 @@
 import { useEffect, useState } from "react";
 import { QRCodeSVG } from "qrcode.react";
 import { useCreatorPairing } from "@/features/pairing/useCreatorPairing";
+import TransferTest from "@/features/transfer/components/TransferTest";
 
 function Countdown({ expiresAt }: { expiresAt: number }) {
   const getSecondsLeft = () =>
@@ -59,6 +60,7 @@ export default function CreatorPanel() {
       return (
         <div>
           <p>Connected</p>
+          <TransferTest peer={state.peer} />
           <button onClick={cancel}>Cancel</button>
         </div>
       );

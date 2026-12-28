@@ -21,7 +21,7 @@ export type CreatorState =
     }
   | { status: "paired"; iceServers: RTCIceServer[] }
   | { status: "ended"; reason: string }
-  | { status: "connected" };
+  | { status: "connected"; peer: RiftPeer };
 
 export function useCreatorPairing() {
   const [state, setState] = useState<CreatorState>({ status: "idle" });
@@ -96,7 +96,7 @@ export function useCreatorPairing() {
           peer.onOpen(() => {
             if (peerRef.current !== peer) return;
             clearConnectTimeout();
-            setState({ status: "connected" });
+            setState({ status: "connected", peer });
           });
 
           peer.onStateChange((connState) => {

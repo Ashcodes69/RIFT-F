@@ -11,7 +11,7 @@ export type JoinerState =
   | { status: "connecting" }
   | { status: "pending"; code: string }
   | { status: "paired"; iceServers: RTCIceServer[] }
-  | { status: "connected" }
+  | { status: "connected"; peer: RiftPeer }
   | { status: "ended"; reason: string };
 
 function friendlyError(code: ErrorCode): string {
@@ -100,10 +100,6 @@ export function useJoinerPairing() {
           const peer = new RiftPeer("joiner", msg.payload.iceServers, client);
           peerRef.current = peer;
 
-          peer.onMessage((data) => {
-            console.log("Joiner received over WebRTC:", data);
-          });
-
           timeoutRef.current = setTimeout(() => {
             if (peerRef.current !== peer) return;
             peer.close();
@@ -114,7 +110,7 @@ export function useJoinerPairing() {
           peer.onOpen(() => {
             if (peerRef.current !== peer) return;
             clearConnectTimeout();
-            setState({ status: "connected" });
+            setState({ status: "connected", peer });
           });
 
           peer.onStateChange((connState) => {

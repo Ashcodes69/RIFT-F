@@ -2,6 +2,7 @@
 import { useState, useEffect, startTransition } from "react";
 import Link from "next/link";
 import { useJoinerPairing } from "@/features/pairing/useJoinerPairing";
+import TransferTest from "@/features/transfer/components/TransferTest";
 
 export default function JoinPanel() {
   const { state, join, leave } = useJoinerPairing();
@@ -66,6 +67,7 @@ export default function JoinPanel() {
       return (
         <div>
           <p>Connected</p>
+          <TransferTest peer={state.peer} />
           <button onClick={() => leave()}>Cancel</button>
         </div>
       );

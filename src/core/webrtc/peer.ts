@@ -1,6 +1,8 @@
 import { SignalingClient } from "@/core/signaling/client";
 import { ServerMessage } from "@/core/types/protocol";
 
+const BUFFER_LOW_THRESHOLD = 256 * 1024;
+
 export type PeerRole = "creator" | "joiner";
 
 export class RiftPeer {
@@ -25,7 +27,6 @@ export class RiftPeer {
     iceServers: RTCIceServer[],
     signaling: SignalingClient,
   ) {
-
     this.role = role;
     this.signaling = signaling;
     this.pc = new RTCPeerConnection({ iceServers });
@@ -57,6 +58,9 @@ export class RiftPeer {
 
   private setupChannel(channel: RTCDataChannel): void {
     this.channel = channel;
+
+    channel.binaryType = "arraybuffer";
+    channel.bufferedAmountLowThreshold = BUFFER_LOW_THRESHOLD;
 
     channel.onopen = () => {
       for (const handler of this.openHandlers) {
@@ -194,6 +198,53 @@ export class RiftPeer {
     return this.channel?.readyState === "open";
   }
 
+  sendControl(msg: object): void {
+    if (!this.channel || this.channel.readyState !== "open") {
+      throw new Error("DataChannel is not active");
+    }
+    this.channel.send(JSON.stringify(msg));
+  }
+
+  sendBinary(buffer: ArrayBuffer): void {
+    if (!this.channel || this.channel.readyState !== "open") {
+      throw new Error("DataChannel is not active");
+    }
+    this.channel.send(buffer);
+  }
+
+  getBufferedAmount(): number {
+    return this.channel?.bufferedAmount ?? 0;
+  }
+
+  waitForDrain(): Promise<void> {
+    const channel = this.channel;
+    if (!channel || channel.readyState !== "open") {
+      return Promise.reject(new Error("Data channel is not open"));
+    }
+
+    if (channel.bufferedAmount <= channel.bufferedAmountLowThreshold) {
+      return Promise.resolve();
+    }
+
+    return new Promise<void>((resolve, reject) => {
+      const cleanup = () => {
+        channel?.removeEventListener("bufferedamountlow", onLow);
+        channel?.removeEventListener("close", onClose);
+      };
+
+      const onLow = () => {
+        cleanup();
+        resolve();
+      };
+      const onClose = () => {
+        cleanup();
+        reject(new Error("DataChannel closed while draining"));
+      };
+
+      channel?.addEventListener("bufferedamountlow", onLow);
+      channel?.addEventListener("close", onClose);
+    });
+  }
   close(): void {
     if (this.closed) return;
     this.closed = true;
