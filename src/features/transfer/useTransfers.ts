@@ -1,0 +1,154 @@
+import { TransferManager } from "@/core/transfer/manager";
+import { generateId } from "@/core/utils/id";
+import { RiftPeer } from "@/core/webrtc/peer";
+import { useEffect, useRef, useState } from "react";
+
+export type TransferStatus =
+  | "offered"
+  | "transferring"
+  | "done"
+  | "rejected"
+  | "cancelled"
+  | "error";
+
+export type TransferItem = {
+  fileId: string;
+  name: string;
+  size: number;
+  direction: "send" | "receive";
+  status: TransferStatus;
+  transferred: number;
+  blob?: Blob;
+  error?: string;
+};
+
+export function useTransfers(peer: RiftPeer) {
+  const [transfers, setTransfers] = useState<TransferItem[]>([]);
+
+  const managerRef = useRef<TransferManager | null>(null);
+
+  function updateItem(fileId: string, patch: Partial<TransferItem>) {
+    setTransfers((prev) =>
+      prev.map((item) =>
+        item.fileId === fileId ? { ...item, ...patch } : item,
+      ),
+    );
+  }
+
+  useEffect(() => {
+    const manager = new TransferManager(peer);
+    managerRef.current = manager;
+
+    manager.onIncomingOffer((offer) =>
+      setTransfers((prev) => [
+        ...prev,
+        {
+          fileId: offer.fileId,
+          name: offer.name,
+          size: offer.size,
+          direction: "receive",
+          status: "offered",
+          transferred: 0,
+        },
+      ]),
+    );
+
+    manager.onProgress((p) =>
+      updateItem(p.fileId, {
+        status: "transferring",
+        transferred: p.transferred,
+      }),
+    );
+
+    manager.onDone((file) =>
+      updateItem(file.fileId, {
+        status: "done",
+        transferred: file.size,
+        blob: file.blob,
+      }),
+    );
+
+    manager.onError((fileId, msg) =>
+      updateItem(fileId, {
+        status: "error",
+        error: msg,
+      }),
+    );
+
+    return () => {
+      manager.destroy();
+      managerRef.current = null;
+    };
+  }, [peer]);
+
+  async function sendFile(file: File) {
+    const fileId = generateId();
+
+    setTransfers((prev) => [
+      ...prev,
+      {
+        fileId,
+        name: file.name,
+        size: file.size,
+        direction: "send",
+        status: "offered",
+        transferred: 0,
+      },
+    ]);
+
+    try {
+      await managerRef.current?.sendFile(file, fileId);
+      updateItem(fileId, { status: "done", transferred: file.size });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Send failed";
+      const lower = msg.toLowerCase();
+      const status = lower.includes("reject")
+        ? "rejected"
+        : lower.includes("cancel")
+          ? "cancelled"
+          : "error";
+      updateItem(fileId, {
+        status,
+        error: status === "error" ? msg : undefined,
+      });
+    }
+  }
+
+  function accept(fileId: string) {
+    managerRef.current?.acceptIncoming(fileId);
+    updateItem(fileId, { status: "transferring" });
+  }
+
+  function reject(fileId: string) {
+    managerRef.current?.rejectIncoming(fileId);
+    updateItem(fileId, { status: "rejected" });
+  }
+
+  function cancel(fileId: string, direction: "send" | "receive") {
+    if (direction === "send") {
+      managerRef.current?.cancelOutgoing(fileId);
+    } else {
+      managerRef.current?.cancelIncoming(fileId);
+    }
+    updateItem(fileId, { status: "cancelled" });
+  }
+
+  function saveFile(fileId: string) {
+    const item = transfers.find((t) => t.fileId === fileId);
+    if (!item?.blob) return;
+
+    const url = URL.createObjectURL(item.blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = item.name;
+    a.click();
+
+    setTimeout(() => {
+      URL.revokeObjectURL(url);
+    }, 1000);
+
+    updateItem(fileId, { blob: undefined });
+  }
+
+  return { transfers, sendFile, accept, reject, cancel, saveFile };
+}

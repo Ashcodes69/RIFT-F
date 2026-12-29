@@ -5,3 +5,5 @@ if (!url) {
 }
 
 export const SIGNALING_URL: string = url;
+
+export const MAX_FILE_SIZE = 200 * 1024 * 1024
