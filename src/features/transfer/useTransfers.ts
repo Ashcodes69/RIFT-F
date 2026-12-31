@@ -1,4 +1,4 @@
-import { TransferManager } from "@/core/transfer/manager";
+import { TransferManager, TransferError } from "@/core/transfer/manager";
 import { generateId } from "@/core/utils/id";
 import { RiftPeer } from "@/core/webrtc/peer";
 import { useEffect, useRef, useState } from "react";
@@ -68,10 +68,10 @@ export function useTransfers(peer: RiftPeer) {
       }),
     );
 
-    manager.onError((fileId, msg) =>
+    manager.onError((fileId, kind, msg) =>
       updateItem(fileId, {
-        status: "error",
-        error: msg,
+        status: kind,
+        error: kind === "error" ? msg : undefined,
       }),
     );
 
@@ -83,54 +83,55 @@ export function useTransfers(peer: RiftPeer) {
 
   async function sendFile(file: File) {
     const fileId = generateId();
-
-    setTransfers((prev) => [
-      ...prev,
-      {
-        fileId,
-        name: file.name,
-        size: file.size,
-        direction: "send",
-        status: "offered",
-        transferred: 0,
-      },
-    ]);
+    if (!managerRef.current) {
+      setTransfers((prev) => [
+        ...prev,
+        {
+          fileId,
+          name: file.name,
+          size: file.size,
+          direction: "send",
+          status: "offered",
+          transferred: 0,
+        },
+      ]);
+      return;
+    }
 
     try {
       await managerRef.current?.sendFile(file, fileId);
       updateItem(fileId, { status: "done", transferred: file.size });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "Send failed";
-      const lower = msg.toLowerCase();
-      const status = lower.includes("reject")
-        ? "rejected"
-        : lower.includes("cancel")
-          ? "cancelled"
-          : "error";
-      updateItem(fileId, {
-        status,
-        error: status === "error" ? msg : undefined,
-      });
+      if (err instanceof TransferError) {
+        updateItem(fileId, {
+          status: err.kind,
+          error: err.kind === "error" ? err.message : undefined,
+        });
+      } else {
+        updateItem(fileId, {
+          status: "error",
+          error: err instanceof Error ? err.message : "Send failed",
+        });
+      }
     }
   }
 
   function accept(fileId: string) {
-    managerRef.current?.acceptIncoming(fileId);
-    updateItem(fileId, { status: "transferring" });
+    if (managerRef.current?.acceptIncoming(fileId))
+      updateItem(fileId, { status: "transferring" });
   }
 
   function reject(fileId: string) {
-    managerRef.current?.rejectIncoming(fileId);
-    updateItem(fileId, { status: "rejected" });
+    if (managerRef.current?.rejectIncoming(fileId))
+      updateItem(fileId, { status: "rejected" });
   }
 
   function cancel(fileId: string, direction: "send" | "receive") {
-    if (direction === "send") {
-      managerRef.current?.cancelOutgoing(fileId);
-    } else {
-      managerRef.current?.cancelIncoming(fileId);
-    }
-    updateItem(fileId, { status: "cancelled" });
+    const ok =
+      direction === "send"
+        ? managerRef.current?.cancelOutgoing(fileId)
+        : managerRef.current?.cancelIncoming(fileId);
+    if (ok) updateItem(fileId, { status: "cancelled" });
   }
 
   function saveFile(fileId: string) {
@@ -145,7 +146,7 @@ export function useTransfers(peer: RiftPeer) {
 
     setTimeout(() => {
       URL.revokeObjectURL(url);
-    }, 1000);
+    }, 60_000);
 
     updateItem(fileId, { blob: undefined });
   }

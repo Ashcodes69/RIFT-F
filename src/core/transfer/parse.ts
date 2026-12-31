@@ -1,4 +1,5 @@
 import { TransferMessage } from "@/core/types/transfer";
+import { sanitizeFileName } from "@/core/transfer/sanitize";
 
 export function parseTransferMessage(raw: string): TransferMessage | null {
   let data: unknown;
@@ -21,7 +22,11 @@ export function parseTransferMessage(raw: string): TransferMessage | null {
   }
 
   const payload = obj.payload as Record<string, unknown>;
-  if (typeof payload.fileId !== "string" || payload.fileId.length === 0) {
+  if (
+    typeof payload.fileId !== "string" ||
+    payload.fileId.length === 0 ||
+    payload.fileId.length > 64
+  ) {
     return null;
   }
 
@@ -31,7 +36,7 @@ export function parseTransferMessage(raw: string): TransferMessage | null {
       if (
         typeof payload.name !== "string" ||
         typeof payload.size !== "number" ||
-        !Number.isFinite(payload.size) ||
+        !Number.isInteger(payload.size) ||
         payload.size < 0 ||
         typeof payload.mimeType !== "string"
       ) {
@@ -42,9 +47,9 @@ export function parseTransferMessage(raw: string): TransferMessage | null {
         type: "FILE_OFFER",
         payload: {
           fileId,
-          name: payload.name,
+          name: sanitizeFileName(payload.name),
           size: payload.size,
-          mimeType: payload.mimeType,
+          mimeType: payload.mimeType.slice(0, 100),
         },
       };
     }
@@ -66,7 +71,7 @@ export function parseTransferMessage(raw: string): TransferMessage | null {
         type: "FILE_ERROR",
         payload: {
           fileId,
-          message: payload.message,
+          message: payload.message.slice(0, 200),
         },
       };
     }

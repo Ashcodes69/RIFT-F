@@ -39,6 +39,7 @@ type OutgoingTransfer = {
   resolveAccept: (() => void) | null;
   resolveReceived: (() => void) | null;
   reject: (err: Error) => void;
+  abortError: TransferError | null;
 };
 
 type IncomingTransfer = {
@@ -53,6 +54,17 @@ type IncomingTransfer = {
   lastProgressAt: number;
 };
 
+export type TransferFailureKind = "rejected" | "cancelled" | "error";
+
+export class TransferError extends Error {
+  readonly kind: TransferFailureKind;
+  constructor(kind: TransferFailureKind, message: string) {
+    super(message);
+    this.name = "TransferError";
+    this.kind = kind;
+  }
+}
+
 export class TransferManager {
   private peer: RiftPeer;
   private unsubscribeMessage: () => void;
@@ -64,7 +76,9 @@ export class TransferManager {
   private incomingOfferHandler = new Set<(offer: IncomingOffer) => void>();
   private progressHandlers = new Set<(p: TransferProgress) => void>();
   private doneHandlers = new Set<(file: ReceivedFile) => void>();
-  private errorHandlers = new Set<(fileId: string, msg: string) => void>();
+  private errorHandlers = new Set<
+    (fileId: string, kind: TransferFailureKind, msg: string) => void
+  >();
 
   constructor(peer: RiftPeer) {
     this.peer = peer;
@@ -79,8 +93,8 @@ export class TransferManager {
     });
 
     this.unsubscribeClose = peer.onClose(() => {
-      this.failOutgoing("Connection closed");
-      this.failIncoming("Connection closed");
+      this.failOutgoing("error", "Connection closed");
+      this.failIncoming("error", "Connection closed");
     });
   }
 
@@ -94,18 +108,25 @@ export class TransferManager {
     this.progressHandlers.forEach((handler) => handler(progress));
   }
 
-  private failOutgoing(reason: string): void {
+  private failOutgoing(kind: TransferFailureKind, reason: string): void {
     if (!this.outgoing) return;
     const out = this.outgoing;
     this.outgoing = null;
 
+    const err = new TransferError(kind, reason);
+
     out.aborted = true;
+    out.abortError = err;
     if (out.timer) clearTimeout(out.timer);
 
-    out.reject(new Error(reason));
+    out.reject(err);
   }
 
-  private failIncoming(reason: string, notify = true): void {
+  private failIncoming(
+    kind: TransferFailureKind,
+    reason: string,
+    notify = true,
+  ): void {
     if (!this.incoming) return;
     const inc = this.incoming;
     this.incoming = null;
@@ -114,7 +135,9 @@ export class TransferManager {
     inc.sink?.abort();
 
     if (notify) {
-      this.errorHandlers.forEach((handler) => handler(inc.fileId, reason));
+      this.errorHandlers.forEach((handler) =>
+        handler(inc.fileId, kind, reason),
+      );
     }
   }
 
@@ -143,10 +166,11 @@ export class TransferManager {
           type: "FILE_CANCEL",
           payload: { fileId },
         });
-        this.failOutgoing("Offer timed out");
+        this.failOutgoing("cancelled", "Offer timed out");
       }, ACCEPT_TIMEOUT_MS),
       resolveAccept: null,
       resolveReceived: null,
+      abortError: null,
       reject: () => {},
     };
 
@@ -171,16 +195,31 @@ export class TransferManager {
         blockStart < file.size;
         blockStart += READ_BLOCK_SIZE
       ) {
-        if (out.aborted) throw new Error("Transfer cancelled");
+        if (out.aborted) {
+          throw (
+            out.abortError ??
+            new TransferError("cancelled", "Transfer cancelled")
+          );
+        }
         const block = await file
           .slice(blockStart, blockStart + READ_BLOCK_SIZE)
           .arrayBuffer();
 
         for (let offset = 0; offset < block.byteLength; offset += CHUNK_SIZE) {
-          if (out.aborted) throw new Error("Transfer cancelled");
+          if (out.aborted) {
+            throw (
+              out.abortError ??
+              new TransferError("cancelled", "Transfer cancelled")
+            );
+          }
           if (this.peer.getBufferedAmount() > MAX_BUFFERED_AMOUNT) {
             await this.peer.waitForDrain();
-            if (out.aborted) throw new Error("Transfer cancelled");
+            if (out.aborted) {
+              throw (
+                out.abortError ??
+                new TransferError("cancelled", "Transfer cancelled")
+              );
+            }
           }
 
           const chunk = block.slice(offset, offset + CHUNK_SIZE);
@@ -202,7 +241,11 @@ export class TransferManager {
           }
         }
       }
-      if (out.aborted) throw new Error("Transfer cancelled");
+      if (out.aborted) {
+        throw (
+          out.abortError ?? new TransferError("cancelled", "Transfer cancelled")
+        );
+      }
 
       this.safeSendControl({
         v: 1,
@@ -211,6 +254,14 @@ export class TransferManager {
       });
 
       out.state = "waiting_received";
+      out.timer = setTimeout(() => {
+        this.safeSendControl({
+          v: 1,
+          type: "FILE_CANCEL",
+          payload: { fileId },
+        });
+        this.failOutgoing("error", "Confirmation timed out");
+      }, ACCEPT_TIMEOUT_MS);
 
       await new Promise<void>((resolve, reject) => {
         out.resolveReceived = resolve;
@@ -225,18 +276,6 @@ export class TransferManager {
         this.outgoing = null;
       }
     }
-  }
-
-  cancelOutgoing(fileId: string): void {
-    if (!this.outgoing || this.outgoing.fileId !== fileId) return;
-    this.safeSendControl({
-      v: 1,
-      type: "FILE_CANCEL",
-      payload: {
-        fileId,
-      },
-    });
-    this.failOutgoing("Transfer canceled");
   }
 
   private async handleControl(msg: TransferMessage) {
@@ -266,7 +305,7 @@ export class TransferManager {
             type: "FILE_REJECT",
             payload: { fileId },
           });
-          this.failIncoming("Offer timed out", false);
+          this.failIncoming("rejected", "Offer timed out", false);
         }, ACCEPT_TIMEOUT_MS),
       };
 
@@ -288,7 +327,7 @@ export class TransferManager {
       }
     } else if (msg.type == "FILE_REJECT") {
       if (this.outgoing?.fileId === fileId) {
-        this.failOutgoing("file rejected");
+        this.failOutgoing("rejected", "file rejected");
       }
     } else if (msg.type == "FILE_RECEIVED") {
       if (
@@ -299,17 +338,17 @@ export class TransferManager {
       }
     } else if (msg.type == "FILE_CANCEL") {
       if (this.outgoing?.fileId === fileId) {
-        this.failOutgoing("Cancelled by peer");
+        this.failOutgoing("cancelled", "Cancelled by peer");
       }
       if (this.incoming?.fileId === fileId) {
-        this.failIncoming("Cancelled by peer");
+        this.failIncoming("cancelled", "Cancelled by peer");
       }
     } else if (msg.type == "FILE_ERROR") {
       if (this.outgoing?.fileId === fileId) {
-        this.failOutgoing(msg.payload.message);
+        this.failOutgoing("error", msg.payload.message);
       }
       if (this.incoming?.fileId === fileId) {
-        this.failIncoming(msg.payload.message);
+        this.failIncoming("error", msg.payload.message);
       }
     } else if (msg.type === "FILE_COMPLETE") {
       const incoming = this.incoming;
@@ -331,12 +370,24 @@ export class TransferManager {
           },
         });
 
-        this.failIncoming("Size mismatch");
+        this.failIncoming("error", "Size mismatch");
         return;
       }
       this.incoming = null;
-
-      const blob = await incoming.sink!.finish();
+      let blob: Blob | null;
+      try {
+        blob = await incoming.sink!.finish();
+      } catch {
+        this.safeSendControl({
+          v: 1,
+          type: "FILE_ERROR",
+          payload: { fileId, message: "Failed to finalize received file" },
+        });
+        this.errorHandlers.forEach((handler) =>
+          handler(fileId, "error", "Failed to finalize received file"),
+        );
+        return;
+      }
       if (!blob) {
         this.safeSendControl({
           v: 1,
@@ -344,7 +395,7 @@ export class TransferManager {
           payload: { fileId, message: "Failed to finalize received file" },
         });
         this.errorHandlers.forEach((handler) =>
-          handler(fileId, "Failed to finalize received file"),
+          handler(fileId, "error", "Failed to finalize received file"),
         );
         return;
       }
@@ -378,11 +429,23 @@ export class TransferManager {
         type: "FILE_ERROR",
         payload: { fileId, message: "Received bytes exceed file size" },
       });
-      this.failIncoming("Received bytes exceed file size");
+      this.failIncoming("error", "Received bytes exceed file size");
       return;
     }
-
-    incoming.sink.write(chunk);
+    try {
+      incoming.sink.write(chunk);
+    } catch {
+      this.safeSendControl({
+        v: 1,
+        type: "FILE_ERROR",
+        payload: {
+          fileId: incoming.fileId,
+          message: "failed to save chunk",
+        },
+      });
+      this.failIncoming("error", "failed to save chunk");
+      return;
+    }
     const now = Date.now();
     if (
       now - incoming.lastProgressAt > PROGRESS_INTERVAL_MS ||
@@ -400,14 +463,14 @@ export class TransferManager {
     }
   }
 
-  acceptIncoming(fileId: string): void {
+  acceptIncoming(fileId: string): boolean {
     const incoming = this.incoming;
     if (
       !incoming ||
       incoming.fileId !== fileId ||
       incoming.state !== "offered"
     ) {
-      return;
+      return false;
     }
     if (incoming.timer !== null) clearTimeout(incoming.timer);
 
@@ -418,15 +481,16 @@ export class TransferManager {
       type: "FILE_ACCEPT",
       payload: { fileId },
     });
+    return true;
   }
 
-  rejectIncoming(fileId: string): void {
+  rejectIncoming(fileId: string): boolean {
     if (
       !this.incoming ||
       this.incoming.fileId !== fileId ||
       this.incoming.state !== "offered"
     ) {
-      return;
+      return false;
     }
     this.safeSendControl({
       v: 1,
@@ -434,18 +498,33 @@ export class TransferManager {
       payload: { fileId },
     });
 
-    this.failIncoming("Rejected", false);
+    this.failIncoming("rejected", "Rejected", false);
+    return true;
   }
 
-  cancelIncoming(fileId: string): void {
-    if (!this.incoming || this.incoming.fileId !== fileId) return;
+  cancelIncoming(fileId: string): boolean {
+    if (!this.incoming || this.incoming.fileId !== fileId) return false;
     this.safeSendControl({
       v: 1,
       type: "FILE_CANCEL",
       payload: { fileId },
     });
 
-    this.failIncoming("Transfer failed", false);
+    this.failIncoming("cancelled", "Transfer failed", false);
+    return true;
+  }
+
+  cancelOutgoing(fileId: string): boolean {
+    if (!this.outgoing || this.outgoing.fileId !== fileId) return false;
+    this.safeSendControl({
+      v: 1,
+      type: "FILE_CANCEL",
+      payload: {
+        fileId,
+      },
+    });
+    this.failOutgoing("cancelled", "Transfer canceled");
+    return true;
   }
 
   onDone(handler: (file: ReceivedFile) => void): () => void {
@@ -470,7 +549,9 @@ export class TransferManager {
     };
   }
 
-  onError(handler: (fileId: string, msg: string) => void): () => void {
+  onError(
+    handler: (fileId: string, kind: TransferFailureKind, msg: string) => void,
+  ): () => void {
     this.errorHandlers.add(handler);
 
     return () => {
@@ -482,7 +563,7 @@ export class TransferManager {
     this.unsubscribeMessage();
     this.unsubscribeClose();
     this.incoming?.sink?.abort();
-    this.failOutgoing("Transfer manager destroyed");
-    this.failIncoming("Transfer manager destroyed", false);
+    this.failOutgoing("cancelled", "Transfer manager destroyed");
+    this.failIncoming("cancelled", "Transfer manager destroyed", false);
   }
 }
