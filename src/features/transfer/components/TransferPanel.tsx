@@ -1,20 +1,52 @@
 "use client";
 import { RiftPeer } from "@/core/webrtc/peer";
 import { useTransfers } from "@/features/transfer/useTransfers";
+import { useWakeLock } from "../useWakeLock";
+import { useEffect } from "react";
 
 export default function TransferPanel({ peer }: { peer: RiftPeer }) {
-  const { transfers, sendFile, accept, reject, cancel, saveFile } =
+  const { transfers, enqueue, notice, accept, reject, cancel, saveFile } =
     useTransfers(peer);
-  function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  const hasActiveTransfer = transfers.some(
+    (t) =>
+      t.status === "queued" ||
+      t.status === "offered" ||
+      t.status === "transferring",
+  );
 
-    void sendFile(file);
+  const hasUnsavedFile = transfers.some(
+    (t) =>
+      t.direction === "receive" && (t.status === "done" && Boolean(t.blob)),
+  );
+
+  const shouldWarnBeforeUnload = hasActiveTransfer || hasUnsavedFile;
+
+  useWakeLock(hasActiveTransfer);
+
+  useEffect(() => {
+    if (!shouldWarnBeforeUnload) return;
+
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    return () => window.removeEventListener("beforeunload", handleBeforeUnload);
+  }, [shouldWarnBeforeUnload]);
+
+  function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
+    if (e.target.files?.length) {
+      enqueue(e.target.files);
+    }
     e.target.value = "";
   }
   return (
     <div>
-      <input type="file" onChange={handleFileChange} />
+      <input type="file" multiple onChange={handleFileChange} />
+
+      {notice && <p>{notice}</p>}
+
       <ul>
         {transfers.map((item) => {
           const pct =
@@ -65,6 +97,15 @@ export default function TransferPanel({ peer }: { peer: RiftPeer }) {
                 </div>
               )}
 
+              {item.direction === "send" && item.status === "queued" && (
+                <div>
+                  <span>Queued</span>
+                  <button onClick={() => cancel(item.fileId, item.direction)}>
+                    Cancel
+                  </button>
+                </div>
+              )}
+
               {item.direction === "receive" &&
                 item.status === "done" &&
                 item.blob && (
@@ -74,6 +115,10 @@ export default function TransferPanel({ peer }: { peer: RiftPeer }) {
                 )}
 
               {item.status === "error" && <div>{item.error}</div>}
+
+              {item.direction === "receive" &&
+                item.status === "done" &&
+                item.saved && <span>Saved</span>}
             </li>
           );
         })}

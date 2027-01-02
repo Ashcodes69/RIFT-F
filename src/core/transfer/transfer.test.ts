@@ -166,4 +166,15 @@ describe("parseTransferMessage", () => {
       ),
     ).toBeNull();
   });
+
+  it("preserves dotfiles like .gitignore", () => {
+    expect(sanitizeFileName(".gitignore")).toBe(".gitignore");
+    expect(sanitizeFileName(".env.local")).toBe(".env.local");
+  });
+
+  it("prefixes Windows reserved device names", () => {
+    expect(sanitizeFileName("CON")).toBe("_CON");
+    expect(sanitizeFileName("nul.txt")).toBe("_nul.txt");
+    expect(sanitizeFileName("COM1")).toBe("_COM1");
+  });
 });

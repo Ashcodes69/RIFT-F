@@ -142,6 +142,7 @@ export class TransferManager {
   }
 
   async sendFile(file: File, fileId = generateId()): Promise<void> {
+    if(!this.peer.isOpen) throw new TransferError("error", "Connection closed")
     if (this.outgoing) throw new Error("Another file is being sent");
     if (file.size > MAX_FILE_SIZE) throw new Error("File is too large");
 
@@ -562,7 +563,6 @@ export class TransferManager {
   destroy(): void {
     this.unsubscribeMessage();
     this.unsubscribeClose();
-    this.incoming?.sink?.abort();
     this.failOutgoing("cancelled", "Transfer manager destroyed");
     this.failIncoming("cancelled", "Transfer manager destroyed", false);
   }

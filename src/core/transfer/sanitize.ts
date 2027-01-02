@@ -1,20 +1,24 @@
-export function sanitizeFileName(raw: string): string {
-  let cleared = raw.replace(/[/\\<>:"|?*\x00-\x1f\x7f]/g, "");
-  cleared = cleared.replace(/^[\s.]+|[\s.]+$/g, "");
-  if (cleared.length === 0) return "file";
+const WINDOWS_RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i;
 
-  if (cleared.length > 255) {
-    const donIndex = cleared.lastIndexOf(".");
+export function sanitizeFileName(raw: string): string {
+  let cleaned = raw.replace(/[/\\<>:"|?*\x00-\x1f\x7f]/g, "");
+  cleaned = cleaned.replace(/^\s+|[\s.]+$/g, "");
+  cleaned = cleaned.replace(/^\.{2,}/, "");
+  if (cleaned.length === 0) return "file";
+  if (WINDOWS_RESERVED.test(cleaned)) cleaned = `_${cleaned}`;
+
+  if (cleaned.length > 255) {
+    const donIndex = cleaned.lastIndexOf(".");
     if (donIndex > 0) {
-      const ext = cleared.slice(donIndex);
+      const ext = cleaned.slice(donIndex);
       if (ext.length <= 20) {
-        cleared = cleared.slice(0, 255 - ext.length) + ext;
+        cleaned = cleaned.slice(0, 255 - ext.length) + ext;
       } else {
-        cleared = cleared.slice(0, 255);
+        cleaned = cleaned.slice(0, 255);
       }
     } else {
-      cleared = cleared.slice(0, 255);
+      cleaned = cleaned.slice(0, 255);
     }
   }
-  return cleared;
+  return cleaned;
 }
